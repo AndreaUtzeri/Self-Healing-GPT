@@ -1,6 +1,9 @@
 import re
+import logging
 from typing import Dict, List, Optional, Tuple
 from difflib import SequenceMatcher
+
+logger = logging.getLogger(__name__)
 
 
 class CitationPlanSimple:
@@ -38,7 +41,7 @@ class CitationPlanSimple:
         return last_names
 
     # --------------------------
-    # asymmetric author matching
+    # Asymmetric author matching
     # --------------------------
     def _compare_authors(
         self, authors_ref: List[str], authors_meta: List[str]
@@ -58,14 +61,24 @@ class CitationPlanSimple:
 
         # et al. case
         if len(ref_set) <= len(meta_set) * self.et_al_ratio_threshold:
-            return matches == len(ref_set)
+            result = matches == len(ref_set)
+            logger.info(
+                "    Author check (et al. mode) | ref=%s | meta=%s | matches=%d | result=%s",
+                ref_set, meta_set, matches, result
+            )
+            return result
 
         # symmetric case
         ratio = matches / max(len(ref_set), len(meta_set))
-        return ratio >= self.author_ratio_threshold
+        result = ratio >= self.author_ratio_threshold
+        logger.info(
+            "    Author check (symmetric mode) | ref=%s | meta=%s | matches=%d | ratio=%.2f | result=%s",
+            ref_set, meta_set, matches, ratio, result
+        )
+        return result
 
     # --------------------------
-    # title matching
+    # Title matching
     # --------------------------
     def _compare_title(
         self, title_ref: Optional[str], title_meta: Optional[str]
@@ -78,35 +91,58 @@ class CitationPlanSimple:
 
         # truncated case
         if len(t_ref) < len(t_meta) * self.truncated_title_ratio:
-            return (
-                t_meta.startswith(t_ref)
-                and len(t_ref) >= self.min_truncated_length
+            result = t_meta.startswith(t_ref) and len(t_ref) >= self.min_truncated_length
+            logger.info(
+                "    Title check (truncated mode) | ref=%r | meta=%r | result=%s",
+                t_ref[:60], t_meta[:60], result
             )
+            return result
 
         ratio = SequenceMatcher(None, t_ref, t_meta).ratio()
-        return ratio >= self.title_threshold
+        result = ratio >= self.title_threshold
+        logger.info(
+            "    Title check (full mode) | ratio=%.4f | threshold=%.2f | result=%s | ref=%r | meta=%r",
+            ratio, self.title_threshold, result, t_ref[:60], t_meta[:60]
+        )
+        return result
 
     # --------------------------
-    # verification
+    # Verification
     # --------------------------
     def verify_reference(self, ref: Dict) -> Dict:
         parsed = ref.get("parsed", {})
 
-        doi = parsed.get("doi")
+        doi     = parsed.get("doi")
         authors = parsed.get("authors")
-        year = parsed.get("year")
-        title = parsed.get("title")
+        year    = parsed.get("year")
+        title   = parsed.get("title")
+
+        logger.info(
+            "  Verifying | doi=%s | authors=%s | year=%s | title=%s",
+            doi, authors, year, title
+        )
 
         if not doi:
+            logger.info("  → status=insufficient_metadata (no DOI present)")
             return {
                 "status": "insufficient_metadata",
                 "reason": "Missing DOI → cannot safely verify",
                 "crossref_matches": []
             }
 
+        logger.info("  Calling Crossref for DOI: %s", doi)
         valid, crossref_meta = self.verifier.verify_doi(doi)
 
+        logger.info(
+            "  Crossref result | valid=%s | crossref_title=%s | crossref_year=%s | crossref_authors=%s",
+            valid,
+            crossref_meta.get("title")   if crossref_meta else None,
+            crossref_meta.get("year")    if crossref_meta else None,
+            crossref_meta.get("authors") if crossref_meta else None,
+        )
+
         if not valid:
+            logger.info("  → status=invalid_doi (DOI not found in Crossref)")
             return {
                 "status": "invalid_doi",
                 "reason": "DOI not found in Crossref",
@@ -116,19 +152,23 @@ class CitationPlanSimple:
         checks: List[Tuple[str, bool]] = []
 
         if authors:
-            checks.append(("authors", self._compare_authors(
-                authors, crossref_meta.get("authors", [])
-            )))
+            author_match = self._compare_authors(authors, crossref_meta.get("authors", []))
+            checks.append(("authors", author_match))
 
         if year:
-            checks.append(("year", year == crossref_meta.get("year")))
+            year_match = year == crossref_meta.get("year")
+            logger.info(
+                "    Year check | ref=%s | crossref=%s | result=%s",
+                year, crossref_meta.get("year"), year_match
+            )
+            checks.append(("year", year_match))
 
         if title:
-            checks.append(("title", self._compare_title(
-                title, crossref_meta.get("title")
-            )))
+            title_match = self._compare_title(title, crossref_meta.get("title"))
+            checks.append(("title", title_match))
 
         if not checks:
+            logger.info("  → status=doi_only_verified (DOI valid, no metadata to cross-check)")
             return {
                 "status": "doi_only_verified",
                 "reason": "DOI valid but no metadata to cross-check",
@@ -136,9 +176,15 @@ class CitationPlanSimple:
             }
 
         check_dict = dict(checks)
-
         contradictions = [name for name, ok in checks if not ok]
+
+        logger.info(
+            "  Check summary | fields=%s | contradictions=%s",
+            check_dict, contradictions
+        )
+
         if contradictions:
+            logger.info("  → status=metadata_mismatch | contradicted_fields=%s", contradictions)
             return {
                 "status": "metadata_mismatch",
                 "contradicted_fields": contradictions,
@@ -148,6 +194,7 @@ class CitationPlanSimple:
                 "crossref_metadata": crossref_meta
             }
 
+        logger.info("  → status=verified | checked_fields=%s", list(check_dict.keys()))
         return {
             "status": "verified",
             "checked_fields": list(check_dict.keys()),
@@ -158,14 +205,18 @@ class CitationPlanSimple:
         }
 
     # --------------------------
-    # main
+    # Main
     # --------------------------
     def run(self, monitor_output: List[Dict]) -> Dict:
+        logger.info("PLAN started | total refs to verify: %d", len(monitor_output))
         results = {}
 
         for ref in monitor_output:
             ref_id = ref.get("id", "unknown")
-
+            logger.info(
+                "--- PLAN processing ref_id=%s | detected_form=%r",
+                ref_id, ref.get("detected_form")
+            )
             verification = self.verify_reference(ref)
 
             results[ref_id] = {
@@ -174,5 +225,8 @@ class CitationPlanSimple:
                 "location": ref.get("location"),
                 "verification": verification
             }
+
+        status_summary = {k: v["verification"]["status"] for k, v in results.items()}
+        logger.info("PLAN completed | status summary: %s", status_summary)
 
         return results

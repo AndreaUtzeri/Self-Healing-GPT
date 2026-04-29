@@ -8,7 +8,6 @@ class CitationMonitorLLM:
     def __init__(self, client):
         self.client = client
 
-        
         self.schema = {
             "name": "citation_extraction",
             "schema": {
@@ -59,21 +58,17 @@ class CitationMonitorLLM:
         }
 
     def extract_references(self, text: str) -> List[Dict]:
+        logger.info("MONITOR started | text_length=%d chars", len(text))
 
         if not text or not text.strip():
+            logger.info("MONITOR skipped: empty text")
             return []
 
-        # --------------------------
-        # SYSTEM PROMPT
-        # --------------------------
         system_prompt = (
             "You are a strict citation monitoring agent. "
             "You MUST output only valid JSON and must NOT infer information. "
         )
 
-        # --------------------------
-        # EXTRACTION SPEC
-        # --------------------------
         extraction_spec = """
             You are a citation monitoring agent.
 
@@ -95,14 +90,13 @@ class CitationMonitorLLM:
             - If a citation is in the form "Lastname et al.", extract only the explicit surname (e.g., ["LeCun"]).
             - If a citation is in the form "Lastname & Lastname", extract both surnames (e.g., ["Ioffe", "Szegedy"]).
             - Do NOT invent or guess missing authors.
-            - Do NOT expand “et al.” into full author lists.
+            - Do NOT expand "et al." into full author lists.
 
             GENERAL RULES:
             - Do NOT infer metadata that is not explicitly present.
             - Extract only what explicitly appears in the text.
             - If a field is not explicitly stated, set it to null.
-
-            - Do NOT rewrite or “clean up” the reference text.
+            - Do NOT rewrite or "clean up" the reference text.
 
             OUTPUT FORMAT (MANDATORY):
 
@@ -133,6 +127,7 @@ class CitationMonitorLLM:
         prefix = f"{extraction_spec}\n\nTEXT TO ANALYZE:\n"
         prompt = prefix + text
 
+        logger.info("MONITOR calling LLM for citation extraction")
         result = self.client.generate_structured(
             system=system_prompt,
             user=prompt,
@@ -140,14 +135,23 @@ class CitationMonitorLLM:
         )
 
         citations = result["data"].get("citations", [])
+        logger.info("MONITOR extracted %d citation(s) from LLM response", len(citations))
 
-        
         offset = len(prefix)
         for c in citations:
             if "location" in c:
                 c["location"]["start"] -= offset
                 c["location"]["end"] -= offset
 
-        logger.debug("Extracted %d citations", len(citations))
+            logger.info(
+                "  Citation | id=%s | detected_form=%r | doi=%s | authors=%s | year=%s | title=%s",
+                c.get("id"),
+                c.get("detected_form"),
+                c.get("parsed", {}).get("doi"),
+                c.get("parsed", {}).get("authors"),
+                c.get("parsed", {}).get("year"),
+                c.get("parsed", {}).get("title"),
+            )
 
+        logger.info("MONITOR completed")
         return citations

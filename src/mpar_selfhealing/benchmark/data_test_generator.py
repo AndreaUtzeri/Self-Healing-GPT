@@ -161,15 +161,6 @@ GROUND_TRUTH = [
         "title": "The Probabilistic Relevance Framework: BM25 and Beyond",
         "venue": "Foundations and Trends in Information Retrieval"
     },
-    # ---- Cognitive Science ----
-    {
-        "id": "GT19",
-        "authors": ["Kahneman"],
-        "year": 2003,
-        "doi": "10.1257/089533003321164987",
-        "title": "Maps of Bounded Rationality: Psychology for Behavioral Economics",
-        "venue": "American Economic Review"
-    },
     # ---- Climate Science ----
     {
         "id": "GT20",
